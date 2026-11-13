@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "MCP 服务器",
+    "description": "列出注册到本 Harness 的全部 MCP 服务器，显示运行状态与工具数量，并可一键开关、即时生效。"
+  },
+  "sectionLabel": "MCP 服务器",
+  "heading": "MCP 服务器",
+  "intro": "每一行就是一条 MCP 客户端注册。开关会把 disabled 标记写进定义该行的补丁文件，对本 profile 的所有会话生效。",
+  "running": "运行中",
+  "stopped": "已停用",
+  "failed": "启动失败",
+  "pending": "启动中",
+  "unavailable": "不可开关",
+  "toolCount": "{count} 个工具",
+  "noTools": "无工具",
+  "toggleLabel": "开关 {name}",
+  "empty": "这个 profile 里还没有注册任何 MCP 服务器。",
+  "configPath": "补丁文件：{path}",
+  "loadFailed": "读取服务器列表失败：{error}",
+  "toggleFailed": "切换 {name} 失败：{error}",
+  "notInFile": "该行不在 home 补丁文件里，开关无法改写它。"
+}

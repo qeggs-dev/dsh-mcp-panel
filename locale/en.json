@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "title": "MCP servers",
+    "description": "Lists every MCP server registered with this Harness, shows whether it is running and how many tools it contributes, and switches one off or on without a restart."
+  },
+  "sectionLabel": "MCP servers",
+  "heading": "MCP servers",
+  "intro": "Each row is one MCP client registration. Switching writes a disabled flag into the patch file that defines the row, so the change applies to every session in this profile.",
+  "running": "Running",
+  "stopped": "Off",
+  "failed": "Failed to start",
+  "pending": "Starting",
+  "unavailable": "Cannot switch",
+  "toolCount": "{count} tools",
+  "noTools": "No tools",
+  "toggleLabel": "Switch {name}",
+  "empty": "No MCP server is registered in this profile yet.",
+  "configPath": "Patch file: {path}",
+  "loadFailed": "Could not read the server list: {error}",
+  "toggleFailed": "Could not switch {name}: {error}",
+  "notInFile": "This row is not defined in the home patch file, so the switch cannot rewrite it."
+}
