@@ -1,8 +1,8 @@
 {
-  "name": "@local/dsh-mcp-manager",
+  "name": "@local/dsh-mcp-panel",
   "version": "1.0.0",
   "private": true,
-  "description": "List the MCP servers registered with this Harness and switch each one on or off.",
+  "description": "List the MCP servers registered with this Harness: server on/off plus a per-tool filter.",
   "type": "module",
   "exports": {
     ".": "./index.js",

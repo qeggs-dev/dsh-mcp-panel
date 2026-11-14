@@ -1,6 +1,8 @@
 // Unit test for patch-rows.js against a copy of the real home patch shape.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { scanRows, withDisabled } from './patch-rows.js'
 
 const source = [
@@ -62,14 +64,21 @@ const nestedOff = withDisabled(nested, 'deep', true)
 assert.match(nestedOff.text, /\n {10}disabled: true/)
 
 // The real file, when present, must stay parseable and unchanged by a no-op.
+// Its location follows the same DSH_HOME rule as the plugin, not this machine.
+const realPatch = join((process.env.DSH_HOME ?? '').trim() || join(homedir(), '.dsh'), 'cordis.patch.yml')
 try {
-  const real = await readFile('C:\\Users\\Administrator-Local\\.dsh\\cordis.patch.yml', 'utf8')
+  const real = await readFile(realPatch, 'utf8')
   const parsed = scanRows(real)
-  assert.ok(parsed.rows.some((row) => row.id === 'rea-mcp'), 'real patch still has rea-mcp')
-  assert.equal(withDisabled(real, 'rea-mcp', false).text, real, 'real patch no-op keeps bytes')
   const row = parsed.rows.find((candidate) => candidate.id === 'rea-mcp')
+  assert.ok(row !== undefined, 'real patch still has rea-mcp')
+  // Re-applying whatever the file already says must not touch a single byte,
+  // whether the row is currently enabled or disabled.
+  const noop = withDisabled(real, 'rea-mcp', row.disabled)
+  assert.equal(noop.changed, false, 're-applying the current state changes nothing')
+  assert.equal(noop.text, real, 'real patch no-op keeps bytes')
   assert.equal(row.serverName, 'rea')
-  console.log('real patch: rows =', parsed.rows.map((r) => r.id).join(', '), '| rea serverName =', row.serverName)
+  console.log('real patch:', realPatch, '| rows =', parsed.rows.map((r) => r.id).join(', '),
+    '| rea serverName =', row.serverName, '| disabled =', row.disabled)
 } catch (error) {
   if (error?.code !== 'ENOENT') throw error
   console.log('real patch not found; synthetic cases only')

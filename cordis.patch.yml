@@ -1,4 +1,4 @@
 - insert:
-    - id: mcp-manager
-      name: '@local/dsh-mcp-manager'
+    - id: mcp-panel
+      name: '@local/dsh-mcp-panel'
       config: {}

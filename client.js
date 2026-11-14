@@ -1,14 +1,14 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-mcp-manager',
+  id: '@local/dsh-mcp-panel',
   factory(require) {
     const React = require('react')
     const { useEffect, useRef, useState } = React
     const h = React.createElement
 
-    const STATE_URL = '/mcp-manager/state'
-    const TOGGLE_URL = '/mcp-manager/toggle'
-    const TOOLS_URL = '/mcp-manager/tools'
-    const POLL_MS = 2500
+    const STATE_URL = '/mcp-panel/state'
+    const TOGGLE_URL = '/mcp-panel/toggle'
+    const TOOLS_URL = '/mcp-panel/tools'
+    const DEFAULT_POLL_MS = 2500
 
     const EN = {
       sectionLabel: 'MCP servers',
@@ -120,9 +120,9 @@ window.__ModuleLoader__.load({
     function makeTranslator(ctx) {
       let bound = null
       try {
-        ctx?.locale?.register('dshMcpManager', 'en', EN)
-        ctx?.locale?.register('dshMcpManager', 'zh', ZH)
-        bound = ctx?.locale?.bind('dshMcpManager') ?? null
+        ctx?.locale?.register('dshMcpPanel', 'en', EN)
+        ctx?.locale?.register('dshMcpPanel', 'zh', ZH)
+        bound = ctx?.locale?.bind('dshMcpPanel') ?? null
       } catch {
         bound = null
       }
@@ -250,6 +250,7 @@ window.__ModuleLoader__.load({
       const [busyId, setBusyId] = useState('')
       const [expanded, setExpanded] = useState('')
       const alive = useRef(true)
+      const pollMs = Number.isFinite(state?.pollIntervalMs) ? state.pollIntervalMs : DEFAULT_POLL_MS
 
       useEffect(() => {
         alive.current = true
@@ -276,12 +277,12 @@ window.__ModuleLoader__.load({
         }
         void load()
         void loadTools()
-        timer = setInterval(() => { void load() }, POLL_MS)
+        timer = setInterval(() => { void load() }, pollMs)
         return () => {
           alive.current = false
           if (timer !== null) clearInterval(timer)
         }
-      }, [t])
+      }, [t, pollMs])
 
       const servers = Array.isArray(state?.servers) ? state.servers : []
 
@@ -398,7 +399,7 @@ window.__ModuleLoader__.load({
         const Page = () => h(Boundary, null, h(ManagerPage, { t }))
         ctx.slots.inject('settings.section', () =>
           ctx.slots.register(
-            { name: 'settings.section', id: 'mcp-manager', order: 18, label: () => t('sectionLabel') },
+            { name: 'settings.section', id: 'mcp-panel', order: 18, label: () => t('sectionLabel') },
             Page,
           ),
         )

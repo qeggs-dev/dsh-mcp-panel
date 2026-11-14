@@ -17,20 +17,58 @@
  *    enabled", and is re-applied whenever the registered MCP tools change.
  */
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import { scanRows, withDisabled } from './patch-rows.js'
 
-const STATE_PATH = '/mcp-manager/state'
-const TOGGLE_PATH = '/mcp-manager/toggle'
-const TOOLS_PATH = '/mcp-manager/tools'
+const STATE_PATH = '/mcp-panel/state'
+const TOGGLE_PATH = '/mcp-panel/toggle'
+const TOOLS_PATH = '/mcp-panel/tools'
 const MCP_MODULE = '@deepseek-ai/dsh-mcp-client'
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+)__(.+)$/
-const MAX_BODY_BYTES = 64 * 1024
-const SYNC_MS = 5000
 
-export const inject = ['agents', 'pluginManager', 'tools', 'webServer']
+/** The package's own name decides the data file, not a second copy of it. */
+const PACKAGE_NAME = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).name ?? '')
+  } catch {
+    return ''
+  }
+})()
+const PLUGIN_SLUG = basename(PACKAGE_NAME) || 'dsh-mcp-panel'
+
+/** Row config defaults; every value is overridable from the patch row. */
+const DEFAULT_CONFIG = Object.freeze({
+  syncIntervalMs: 5000,
+  pollIntervalMs: 2500,
+  maxBodyBytes: 64 * 1024,
+})
+
+/**
+ * Accept only in-range integers, so a typo in the patch row falls back to the
+ * default instead of making the plugin unusable.
+ * @param {any} value
+ * @param {number} low
+ * @param {number} high
+ * @param {number} fallback
+ */
+function boundedInt(value, low, high, fallback) {
+  return Number.isInteger(value) && value >= low && value <= high ? value : fallback
+}
+
+/** @param {any} config */
+function resolveConfig(config) {
+  return {
+    syncIntervalMs: boundedInt(config?.syncIntervalMs, 500, 600_000, DEFAULT_CONFIG.syncIntervalMs),
+    pollIntervalMs: boundedInt(config?.pollIntervalMs, 500, 60_000, DEFAULT_CONFIG.pollIntervalMs),
+    maxBodyBytes: boundedInt(config?.maxBodyBytes, 1024, 1_048_576, DEFAULT_CONFIG.maxBodyBytes),
+  }
+}
+
+// No hard inject: a missing service would leave the plugin silently PENDING.
+// Each optional service is read lazily and reported instead.
 
 function dshHome() {
   const home = (process.env.DSH_HOME ?? '').trim()
@@ -44,7 +82,7 @@ function patchFilePath() {
 
 /** Where the per-tool choices live; survives restarts and profile switches. */
 function settingsFile() {
-  return join(dshHome(), 'plugin-data', 'dsh-mcp-manager.json')
+  return join(dshHome(), 'plugin-data', `${PLUGIN_SLUG}.json`)
 }
 
 /** @param {import('node:http').ServerResponse} res */
@@ -86,7 +124,13 @@ function sameOriginOnly(req) {
 /**
  * @param {any} ctx
  */
-export function apply(ctx) {
+function applyInner(ctx, config) {
+  const settings = resolveConfig(config)
+  const webServer = ctx.get('webServer')
+  const tools = ctx.get('tools')
+  const agentsService = ctx.get('agents')
+  const manager = ctx.get('pluginManager')
+  if (webServer === undefined) throw new Error('the web server service is unavailable')
   const file = patchFilePath()
   /** @type {Set<string>} */ const disabled = new Set()
   /** Registrations we own, one per agent: agentId -> disposer. */
@@ -105,7 +149,7 @@ export function apply(ctx) {
       }
     } catch (error) {
       if (error?.code !== 'ENOENT') {
-        console.warn('[mcp-manager] could not read saved tool choices:', error?.message ?? error)
+        console.warn('[mcp-panel] could not read saved tool choices:', error?.message ?? error)
       }
     }
     loaded = true
@@ -120,7 +164,7 @@ export function apply(ctx) {
   /** Live agents that expose a context; their restrict() is what we own. */
   function liveAgents() {
     const agents = []
-    for (const agent of ctx.agents.list()) {
+    for (const agent of agentsService?.list?.() ?? []) {
       if (agent?.ctx !== undefined) agents.push(agent)
     }
     return agents
@@ -156,7 +200,7 @@ export function apply(ctx) {
       try {
         restrictions.set(String(agent.id), agent.ctx.tools.restrict({ deny }))
       } catch (error) {
-        console.warn('[mcp-manager] could not restrict tools for one agent:', error?.message ?? error)
+        console.warn('[mcp-panel] could not restrict tools for one agent:', error?.message ?? error)
       }
     }
   }
@@ -165,7 +209,7 @@ export function apply(ctx) {
   function sync() {
     if (!loaded) return
     const names = []
-    for (const definition of ctx.tools.definitions()) {
+    for (const definition of tools?.definitions?.() ?? []) {
       if (typeof definition.name === 'string' && MCP_TOOL.test(definition.name)) names.push(definition.name)
     }
     names.sort()
@@ -194,7 +238,7 @@ export function apply(ctx) {
 
   async function describe() {
     sync()
-    const [plugins, text] = await Promise.all([ctx.pluginManager.listPlugins(), readPatch()])
+    const [plugins, text] = await Promise.all([manager === undefined ? [] : manager.listPlugins(), readPatch()])
     const { rows } = scanRows(text)
     const rowsById = new Map(rows.map((row) => [row.id, row]))
     const counts = toolCounts()
@@ -221,7 +265,7 @@ export function apply(ctx) {
         }
       })
     servers.sort((a, b) => a.patchId.localeCompare(b.patchId))
-    return { servers, configPath: file, settingsPath: settingsFile() }
+    return { servers, configPath: file, settingsPath: settingsFile(), pollIntervalMs: settings.pollIntervalMs }
   }
 
   function listTools() {
@@ -238,8 +282,8 @@ export function apply(ctx) {
   }
 
   const route = (path, handler) => ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path, handler }),
-    `mcp-manager: ${path}`,
+    () => webServer.register({ kind: 'exact', path, handler }),
+    `mcp-panel: ${path}`,
   )
 
   route(STATE_PATH, (req, res) => {
@@ -266,7 +310,7 @@ export function apply(ctx) {
       res.writeHead(403).end()
       return
     }
-    readBody(req, MAX_BODY_BYTES).then(async (body) => {
+    readBody(req, settings.maxBodyBytes).then(async (body) => {
       let payload
       try {
         payload = body === '' ? {} : JSON.parse(body)
@@ -314,7 +358,7 @@ export function apply(ctx) {
       res.writeHead(403).end()
       return
     }
-    readBody(req, MAX_BODY_BYTES).then(async (body) => {
+    readBody(req, settings.maxBodyBytes).then(async (body) => {
       let payload
       try {
         payload = body === '' ? {} : JSON.parse(body)
@@ -338,7 +382,11 @@ export function apply(ctx) {
       if (!server.canToggle) {
         // The row lives in a layer this plugin does not own; the profile-level
         // toggle is the only remaining authority, and it may be overridden.
-        const result = await ctx.pluginManager.setPluginEnabled(server.entryId, enabled)
+        if (manager === undefined) {
+          json(res, 503, { error: 'the plugin manager service is unavailable' })
+          return
+        }
+        const result = await manager.setPluginEnabled(server.entryId, enabled)
         json(res, 200, {
           changed: result.changed === true,
           application: result.application,
@@ -358,7 +406,7 @@ export function apply(ctx) {
       }
       if (next.changed) {
         try {
-          await copyFile(file, `${file}.mcp-manager.bak`)
+          await copyFile(file, `${file}.${PLUGIN_SLUG}.bak`)
         } catch {
           // A missing backup does not block the edit.
         }
@@ -378,7 +426,7 @@ export function apply(ctx) {
     try {
       restrictions.set(String(agent.id), agent.ctx.tools.restrict({ deny }))
     } catch (error) {
-      console.warn('[mcp-manager] could not restrict tools for a new agent:', error?.message ?? error)
+      console.warn('[mcp-panel] could not restrict tools for a new agent:', error?.message ?? error)
     }
   })
 
@@ -394,7 +442,7 @@ export function apply(ctx) {
         } catch {
           // A transient registry state is retried on the next tick.
         }
-      }, SYNC_MS)
+      }, settings.syncIntervalMs)
       timer.unref?.()
     })
     return () => {
@@ -408,5 +456,19 @@ export function apply(ctx) {
       }
       restrictions.clear()
     }
-  }, 'mcp-manager: tool filter')
+  }, 'mcp-panel: tool filter')
+}
+/** Wrap activation so a throw is recorded somewhere readable, then rethrown. */
+export function apply(ctx, config) {
+  try {
+    return applyInner(ctx, config)
+  } catch (error) {
+    try {
+      const line = `${new Date().toISOString()} activation failed: ${error?.stack ?? error}\n`
+      appendFileSync(join(dshHome(), 'plugin-data', `${PLUGIN_SLUG}-activation.log`), line)
+    } catch {
+      // Reporting must never mask the original failure.
+    }
+    throw error
+  }
 }
