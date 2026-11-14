@@ -1,10 +1,11 @@
 # dsh-mcp-panel
 
-Settings-page control over the MCP servers this Harness loads: a server switch,
-and a per-tool filter that keeps individual tools out of every request.
+Settings page over the MCP servers this Harness loads: a per-server switch, and
+a per-tool filter that keeps individual tools out of every request.
 
-> Row id `mcp-panel`. The first-party `@deepseek-ai/dsh-mcp-manager` ships with
-> the `mcp-manager` row id, so this plugin deliberately stays off that id.
+> Row id `mcp-panel`. DSH ships `@deepseek-ai/dsh-mcp-manager` on the
+> `mcp-manager` row id; that package is host-only (no client bundle, no Settings
+> section), so this page is still the GUI for server start/stop.
 
 ## What it does
 
@@ -25,8 +26,8 @@ tools it contributes.
   called. Choices persist in `$DSH_HOME/plugin-data/dsh-mcp-panel.json` and
   default to “all enabled”.
 
-The settings section also shows which tools a disabled server would contribute;
-a stopped server keeps its saved choices and re-applies them when it reconnects.
+A stopped server keeps its saved tool choices and re-applies them when it
+reconnects.
 
 ## Row config
 
@@ -36,7 +37,7 @@ All optional; invalid values fall back to the default.
 |---|---|---|---|
 | `syncIntervalMs` | `5000` | 500–600000 | How often the plugin re-reads the MCP tool registry, so a reconnected server picks its saved choices back up. |
 | `pollIntervalMs` | `2500` | 500–60000 | How often the settings page refreshes its state. |
-| `maxBodyBytes` | `65536` | 1024–1048576 | Largest accepted request body for the toggle endpoints. |
+| `maxBodyBytes` | `65536` | 1024–1048576 | Largest accepted request body for the write endpoints. |
 
 ```yaml
 - id: mcp-panel
@@ -61,4 +62,4 @@ node test-patch-rows.mjs   # YAML edit: idempotence, byte-exact round trip, CRLF
 node probe-apply.mjs       # host half against a stub context: routes and state payload
 ```
 
-Both run outside DSH and touch nothing outside a temporary read of the home patch.
+Both run outside DSH; the probe never writes real choices.

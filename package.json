@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-mcp-panel",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
-  "description": "Choose which tools of a connected MCP server the model may see and call. Server start and stop stay on the first-party MCP servers page.",
+  "description": "List the MCP servers registered with this Harness: server on/off plus a per-tool filter.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "client.js",
+    "patch-rows.js",
     "cordis.patch.yml",
     "locale/en.json",
     "locale/zh.json",
