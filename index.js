@@ -1,32 +1,27 @@
 /**
- * MCP server manager (Host half).
+ * MCP tool filter (Host half).
  *
- * Two independent controls over the MCP rows this Harness loads:
+ * DSH ships `@deepseek-ai/dsh-mcp-manager` for server lifecycle (add, enable,
+ * disable, probes), and this plugin deliberately does not duplicate it: it only
+ * decides which *tools* of a connected server the model may see and call.
  *
- * 1. Per-server on/off. The Harness registers one `@deepseek-ai/dsh-mcp-client`
- *    row per server in a Cordis patch layer. `pluginManager.setPluginEnabled`
- *    only writes the *profile* layer, so a row owned by the *home* layer comes
- *    back `overridden` and keeps running. This plugin switches such a row by
- *    editing the layer that owns it (the home patch's `disabled` flag), which
- *    the Loader applies immediately.
- * 2. Per-tool on/off. A Harness restriction cannot be context-global — it
- *    deliberately refuses to mask every agent — so the plugin registers
- *    `agent.ctx.tools.restrict({ deny })` for each live agent and for every
- *    agent created later. A disabled tool then costs no context and cannot be
- *    called. The choice persists in `$DSH_HOME/plugin-data`, defaults to "all
- *    enabled", and is re-applied whenever the registered MCP tools change.
+ * A Harness restriction cannot be context-global — `tools.restrict` refuses to
+ * mask every agent — so the plugin registers `agent.ctx.tools.restrict({ deny })`
+ * for each live agent and for every agent created later. A disabled tool then
+ * costs no context and cannot be called. The choice persists in
+ * `$DSH_HOME/plugin-data`, defaults to "all enabled", and is re-applied whenever
+ * the registered MCP tools change (for example after a server reconnects).
+ *
+ * No service is declared in `inject`: a missing service would leave the plugin
+ * silently PENDING, so each one is read lazily and reported instead.
  */
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { appendFileSync, readFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
-import { scanRows, withDisabled } from './patch-rows.js'
-
 const STATE_PATH = '/mcp-panel/state'
-const TOGGLE_PATH = '/mcp-panel/toggle'
 const TOOLS_PATH = '/mcp-panel/tools'
-const MCP_MODULE = '@deepseek-ai/dsh-mcp-client'
 const MCP_TOOL = /^mcp__([A-Za-z0-9_-]+)__(.+)$/
 
 /** The package's own name decides the data file, not a second copy of it. */
@@ -67,17 +62,9 @@ function resolveConfig(config) {
   }
 }
 
-// No hard inject: a missing service would leave the plugin silently PENDING.
-// Each optional service is read lazily and reported instead.
-
 function dshHome() {
   const home = (process.env.DSH_HOME ?? '').trim()
   return home === '' ? join(homedir(), '.dsh') : home
-}
-
-/** Absolute path of the home patch layer that owns the MCP registrations. */
-function patchFilePath() {
-  return join(dshHome(), 'cordis.patch.yml')
 }
 
 /** Where the per-tool choices live; survives restarts and profile switches. */
@@ -114,7 +101,7 @@ function readBody(req, limit) {
   })
 }
 
-/** @param {string} text */
+/** @param {import('node:http').IncomingMessage} req */
 function sameOriginOnly(req) {
   const origin = req.headers.origin
   if (origin === undefined) return true
@@ -129,9 +116,9 @@ function applyInner(ctx, config) {
   const webServer = ctx.get('webServer')
   const tools = ctx.get('tools')
   const agentsService = ctx.get('agents')
-  const manager = ctx.get('pluginManager')
+  const mcpManager = ctx.get('mcpManager')
   if (webServer === undefined) throw new Error('the web server service is unavailable')
-  const file = patchFilePath()
+
   /** @type {Set<string>} */ const disabled = new Set()
   /** Registrations we own, one per agent: agentId -> disposer. */
   /** @type {Map<string, () => void>} */ const restrictions = new Map()
@@ -217,68 +204,57 @@ function applyInner(ctx, config) {
     refreshAgents()
   }
 
-  async function readPatch() {
+  /** Server names the manager knows, so a name containing "__" still splits right. */
+  function knownServers() {
+    const list = []
     try {
-      return await readFile(file, 'utf8')
-    } catch (error) {
-      if (error?.code === 'ENOENT') return ''
-      throw error
-    }
-  }
-
-  function toolCounts() {
-    const counts = new Map()
-    for (const name of visible) {
-      const match = MCP_TOOL.exec(name)
-      if (!match) continue
-      counts.set(match[1], (counts.get(match[1]) ?? 0) + 1)
-    }
-    return counts
-  }
-
-  async function describe() {
-    sync()
-    const [plugins, text] = await Promise.all([manager === undefined ? [] : manager.listPlugins(), readPatch()])
-    const { rows } = scanRows(text)
-    const rowsById = new Map(rows.map((row) => [row.id, row]))
-    const counts = toolCounts()
-    const servers = plugins
-      .filter((plugin) => plugin.moduleName === MCP_MODULE)
-      .map((plugin) => {
-        const patchId = plugin.patchId ?? String(plugin.entryId).replace(/^include:/, '')
-        const row = rowsById.get(patchId)
-        const serverName = row?.serverName
-        const names = serverName === undefined
-          ? []
-          : visible.filter((name) => MCP_TOOL.exec(name)?.[1] === serverName)
-        return {
-          entryId: String(plugin.entryId),
-          patchId,
-          serverName: serverName ?? patchId,
-          enabled: plugin.enabled === true,
-          phase: plugin.fiberPhase ?? null,
-          diagnostic: plugin.diagnostic ?? null,
-          toolCount: serverName === undefined ? null : (counts.get(serverName) ?? 0),
-          disabledToolCount: names.filter((name) => disabled.has(name)).length,
-          canToggle: row !== undefined,
-          reason: row === undefined ? 'not-in-home-patch' : (plugin.readOnlyReason ?? null),
-        }
-      })
-    servers.sort((a, b) => a.patchId.localeCompare(b.patchId))
-    return { servers, configPath: file, settingsPath: settingsFile(), pollIntervalMs: settings.pollIntervalMs }
-  }
-
-  function listTools() {
-    sync()
-    return visible.map((name) => {
-      const match = MCP_TOOL.exec(name)
-      return {
-        name,
-        server: match?.[1] ?? '',
-        tool: match?.[2] ?? name,
-        enabled: !disabled.has(name),
+      for (const entry of mcpManager?.list?.() ?? []) {
+        if (typeof entry?.name === 'string') list.push(entry)
       }
-    })
+    } catch {
+      // The manager is optional; the regex fallback still groups the tools.
+    }
+    return list
+  }
+
+  /** Split `mcp__<server>__<tool>` using a known server name when possible. */
+  function splitTool(name, servers) {
+    for (const entry of servers) {
+      const prefix = `mcp__${entry.name}__`
+      if (name.startsWith(prefix)) return { server: entry.name, tool: name.slice(prefix.length) }
+    }
+    const match = MCP_TOOL.exec(name)
+    return { server: match?.[1] ?? '', tool: match?.[2] ?? name }
+  }
+
+  /** Everything the settings page renders, in one payload. */
+  function describe() {
+    sync()
+    const servers = knownServers()
+    const status = new Map(servers.map((entry) => [entry.name, entry.status ?? null]))
+    const groups = new Map()
+    for (const name of visible) {
+      const split = splitTool(name, servers)
+      if (!groups.has(split.server)) groups.set(split.server, [])
+      groups.get(split.server).push({
+        name,
+        tool: split.tool,
+        enabled: !disabled.has(name),
+      })
+    }
+    return {
+      servers: [...groups.entries()]
+        .map(([server, list]) => ({
+          server,
+          status: status.get(server) ?? null,
+          total: list.length,
+          enabled: list.filter((entry) => entry.enabled).length,
+          tools: list,
+        }))
+        .sort((a, b) => a.server.localeCompare(b.server)),
+      settingsPath: settingsFile(),
+      pollIntervalMs: settings.pollIntervalMs,
+    }
   }
 
   const route = (path, handler) => ctx.effect(
@@ -291,15 +267,16 @@ function applyInner(ctx, config) {
       res.writeHead(405).end()
       return
     }
-    describe().then(
-      (state) => json(res, 200, state),
-      (error) => json(res, 500, { error: error instanceof Error ? error.message : String(error) }),
-    )
+    try {
+      json(res, 200, describe())
+    } catch (error) {
+      json(res, 500, { error: error instanceof Error ? error.message : String(error) })
+    }
   })
 
   route(TOOLS_PATH, (req, res) => {
     if (req.method === 'GET') {
-      json(res, 200, { tools: listTools(), settingsPath: settingsFile() })
+      json(res, 200, describe())
       return
     }
     if (req.method !== 'POST') {
@@ -330,8 +307,9 @@ function applyInner(ctx, config) {
         return
       }
       sync()
+      const known = knownServers()
       const targets = tool === ''
-        ? visible.filter((name) => MCP_TOOL.exec(name)?.[1] === server)
+        ? visible.filter((name) => splitTool(name, known).server === server)
         : visible.filter((name) => name === tool)
       if (targets.length === 0) {
         json(res, 404, { error: `no MCP tool matches "${tool === '' ? server : tool}"` })
@@ -349,75 +327,6 @@ function applyInner(ctx, config) {
     })
   })
 
-  route(TOGGLE_PATH, (req, res) => {
-    if (req.method !== 'POST') {
-      res.writeHead(405).end()
-      return
-    }
-    if (!sameOriginOnly(req)) {
-      res.writeHead(403).end()
-      return
-    }
-    readBody(req, settings.maxBodyBytes).then(async (body) => {
-      let payload
-      try {
-        payload = body === '' ? {} : JSON.parse(body)
-      } catch {
-        json(res, 400, { error: 'body is not valid JSON' })
-        return
-      }
-      const patchId = typeof payload?.patchId === 'string' ? payload.patchId : ''
-      const enabled = payload?.enabled
-      if (patchId === '' || typeof enabled !== 'boolean') {
-        json(res, 400, { error: 'patchId and a boolean enabled are required' })
-        return
-      }
-      // Only rows this plugin already reports may be switched.
-      const state = await describe()
-      const server = state.servers.find((candidate) => candidate.patchId === patchId)
-      if (server === undefined) {
-        json(res, 404, { error: `unknown MCP server "${patchId}"` })
-        return
-      }
-      if (!server.canToggle) {
-        // The row lives in a layer this plugin does not own; the profile-level
-        // toggle is the only remaining authority, and it may be overridden.
-        if (manager === undefined) {
-          json(res, 503, { error: 'the plugin manager service is unavailable' })
-          return
-        }
-        const result = await manager.setPluginEnabled(server.entryId, enabled)
-        json(res, 200, {
-          changed: result.changed === true,
-          application: result.application,
-          warning: result.application === 'overridden'
-            ? 'a higher-priority layer keeps this row in its current state'
-            : undefined,
-        })
-        return
-      }
-      const text = await readPatch()
-      let next
-      try {
-        next = withDisabled(text, patchId, !enabled)
-      } catch (error) {
-        json(res, 409, { error: error instanceof Error ? error.message : String(error) })
-        return
-      }
-      if (next.changed) {
-        try {
-          await copyFile(file, `${file}.${PLUGIN_SLUG}.bak`)
-        } catch {
-          // A missing backup does not block the edit.
-        }
-        await writeFile(file, next.text, 'utf8')
-      }
-      json(res, 200, { changed: next.changed, application: 'applied' })
-    }).catch((error) => {
-      json(res, 500, { error: error instanceof Error ? error.message : String(error) })
-    })
-  })
-
   // Every new agent gets the current mask before its first turn resolves tools.
   ctx.on('agent/created', ({ agent }) => {
     if (!loaded || agent?.ctx === undefined) return
@@ -430,8 +339,8 @@ function applyInner(ctx, config) {
     }
   })
 
-  // Load the saved choices, then keep both the inventory and the masks in step:
-  // a server that reconnects registers its tools again.
+  // Load the saved choices, then keep the inventory and the masks in step: a
+  // server that reconnects registers its tools again.
   ctx.effect(() => {
     let timer = null
     void loadStored().then(() => {
@@ -458,6 +367,7 @@ function applyInner(ctx, config) {
     }
   }, 'mcp-panel: tool filter')
 }
+
 /** Wrap activation so a throw is recorded somewhere readable, then rethrown. */
 export function apply(ctx, config) {
   try {
