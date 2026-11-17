@@ -17,7 +17,7 @@
  *    enabled", and is re-applied whenever the registered MCP tools change.
  */
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
@@ -122,15 +122,22 @@ function sameOriginOnly(req) {
 }
 
 /**
+ * The web server is the one service activation truly depends on: without it the
+ * routes cannot exist. Declaring it here makes Cordis wait for the row that
+ * provides it instead of activating early and throwing; the other services stay
+ * optional (`ctx.get`) so a profile without them does not leave us PENDING.
+ */
+export const inject = ['webServer']
+
+/**
  * @param {any} ctx
  */
 function applyInner(ctx, config) {
   const settings = resolveConfig(config)
-  const webServer = ctx.get('webServer')
+  const webServer = ctx.webServer
   const tools = ctx.get('tools')
   const agentsService = ctx.get('agents')
   const manager = ctx.get('pluginManager')
-  if (webServer === undefined) throw new Error('the web server service is unavailable')
   const file = patchFilePath()
   /** @type {Set<string>} */ const disabled = new Set()
   /** Registrations we own, one per agent: agentId -> disposer. */
@@ -458,14 +465,28 @@ function applyInner(ctx, config) {
     }
   }, 'mcp-panel: tool filter')
 }
+
+/** Keep the activation log bounded: a loop of failures must not fill the disk. */
+function appendActivationLog(line) {
+  const path = join(dshHome(), 'plugin-data', `${PLUGIN_SLUG}-activation.log`)
+  const CAP = 64 * 1024
+  const KEEP = 16 * 1024
+  try {
+    const current = readFileSync(path, 'utf8')
+    if (current.length > CAP) writeFileSync(path, current.slice(-KEEP), 'utf8')
+  } catch {
+    // A missing log is the normal case; nothing to trim.
+  }
+  appendFileSync(path, line)
+}
+
 /** Wrap activation so a throw is recorded somewhere readable, then rethrown. */
 export function apply(ctx, config) {
   try {
     return applyInner(ctx, config)
   } catch (error) {
     try {
-      const line = `${new Date().toISOString()} activation failed: ${error?.stack ?? error}\n`
-      appendFileSync(join(dshHome(), 'plugin-data', `${PLUGIN_SLUG}-activation.log`), line)
+      appendActivationLog(`${new Date().toISOString()} activation failed: ${error?.stack ?? error}\n`)
     } catch {
       // Reporting must never mask the original failure.
     }
