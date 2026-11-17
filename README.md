@@ -29,6 +29,18 @@ tools it contributes.
 A stopped server keeps its saved tool choices and re-applies them when it
 reconnects.
 
+## Agent tools
+
+| Tool | Purpose |
+|---|---|
+| `list_mcp_servers` | Lists the registered MCP servers with state and tool counts. `pattern` is a JavaScript regular expression matched against the server name and patch id; it defaults to `[\s\S]*` (every server). Read-only. |
+| `set_mcp_server` | Asks the person to approve starting (`enabled: true`) or stopping (`enabled: false`) one server, then applies that decision with the same code path as the page. A refusal, cancellation, or missing answerer changes nothing. |
+
+Both take a required `description` (the stated purpose): it is shown on the
+approval card and echoed as the result's `Purpose:` line. The approval card is
+bilingual, and `set_mcp_server` reports the observed state after the change has
+settled instead of the pre-change snapshot.
+
 ## Row config
 
 All optional; invalid values fall back to the default.

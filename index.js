@@ -121,13 +121,53 @@ function sameOriginOnly(req) {
   return origin === 'dsh-app://app' || origin === `http://${req.headers.host}`
 }
 
+/** Longest accepted call purpose, matching the workspace's purpose-line rule. */
+const MAX_PURPOSE_CHARS = 500
+
+/**
+ * Require the one-line purpose every state-changing tool call must state.
+ * @param {unknown} value - the raw `description` argument.
+ * @returns {string} the trimmed purpose.
+ */
+function normalizePurpose(value) {
+  if (typeof value !== 'string') throw new Error('invalid `description`: purpose must not be empty')
+  const trimmed = value.trim()
+  if (trimmed.length === 0) throw new Error('invalid `description`: purpose must not be empty')
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error('invalid `description`: purpose must not contain control characters or line breaks')
+  }
+  if (trimmed.length > MAX_PURPOSE_CHARS) {
+    throw new Error(`invalid \`description\`: purpose must be at most ${MAX_PURPOSE_CHARS} characters`)
+  }
+  return trimmed
+}
+
+/** One model-facing text block. */
+function textBlock(text) {
+  return [{ type: 'text', text }]
+}
+
+/**
+ * Compile the caller's server filter; an invalid pattern is the caller's error.
+ * @param {unknown} value
+ */
+function compilePattern(value) {
+  if (value === undefined || value === null || value === '') return new RegExp('[\\s\\S]*')
+  if (typeof value !== 'string') throw new Error('invalid `pattern`: must be a regular expression string')
+  try {
+    return new RegExp(value)
+  } catch (error) {
+    throw new Error(`invalid \`pattern\`: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /**
  * The web server is the one service activation truly depends on: without it the
  * routes cannot exist. Declaring it here makes Cordis wait for the row that
  * provides it instead of activating early and throwing; the other services stay
  * optional (`ctx.get`) so a profile without them does not leave us PENDING.
  */
-export const inject = ['webServer']
+export const inject = ['tools', 'webServer']
 
 /**
  * @param {any} ctx
@@ -135,7 +175,7 @@ export const inject = ['webServer']
 function applyInner(ctx, config) {
   const settings = resolveConfig(config)
   const webServer = ctx.webServer
-  const tools = ctx.get('tools')
+  const tools = ctx.tools
   const agentsService = ctx.get('agents')
   const manager = ctx.get('pluginManager')
   const file = patchFilePath()
@@ -288,6 +328,61 @@ function applyInner(ctx, config) {
     })
   }
 
+  /**
+   * Start or stop one MCP server. Shared by the settings page and the
+   * `set_mcp_server` tool so both apply exactly the same rules.
+   * @param {string} patchId
+   * @param {boolean} enabled
+   */
+  async function toggleServer(patchId, enabled) {
+    const state = await describe()
+    const server = state.servers.find((candidate) => candidate.patchId === patchId)
+    if (server === undefined) throw new Error(`unknown MCP server "${patchId}"`)
+    if (!server.canToggle) {
+      // The row lives in a layer this plugin does not own; the profile-level
+      // toggle is the only remaining authority, and it may be overridden.
+      if (manager === undefined) throw new Error('the plugin manager service is unavailable')
+      const result = await manager.setPluginEnabled(server.entryId, enabled)
+      return {
+        server,
+        changed: result.changed === true,
+        application: result.application,
+        warning: result.application === 'overridden'
+          ? 'a higher-priority layer keeps this row in its current state'
+          : undefined,
+      }
+    }
+    const text = await readPatch()
+    const next = withDisabled(text, patchId, !enabled)
+    if (next.changed) {
+      try {
+        await copyFile(file, `${file}.${PLUGIN_SLUG}.bak`)
+      } catch {
+        // A missing backup does not block the edit.
+      }
+      await writeFile(file, next.text, 'utf8')
+    }
+    return { server, changed: next.changed, application: 'applied' }
+  }
+
+  /**
+   * Poll the live state until the request settles, so a tool result does not
+   * report the pre-change value: unloading a server is asynchronous.
+   * @param {string} patchId
+   * @param {boolean} enabled
+   * @param {number} timeoutMs
+   */
+  async function waitForState(patchId, enabled, timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      const state = await describe()
+      const server = state.servers.find((candidate) => candidate.patchId === patchId)
+      if (server !== undefined && server.enabled === enabled) return server
+      if (Date.now() >= deadline) return server
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
+
   const route = (path, handler) => ctx.effect(
     () => webServer.register({ kind: 'exact', path, handler }),
     `mcp-panel: ${path}`,
@@ -379,51 +474,253 @@ function applyInner(ctx, config) {
         json(res, 400, { error: 'patchId and a boolean enabled are required' })
         return
       }
-      // Only rows this plugin already reports may be switched.
-      const state = await describe()
-      const server = state.servers.find((candidate) => candidate.patchId === patchId)
-      if (server === undefined) {
-        json(res, 404, { error: `unknown MCP server "${patchId}"` })
-        return
-      }
-      if (!server.canToggle) {
-        // The row lives in a layer this plugin does not own; the profile-level
-        // toggle is the only remaining authority, and it may be overridden.
-        if (manager === undefined) {
-          json(res, 503, { error: 'the plugin manager service is unavailable' })
-          return
-        }
-        const result = await manager.setPluginEnabled(server.entryId, enabled)
-        json(res, 200, {
-          changed: result.changed === true,
-          application: result.application,
-          warning: result.application === 'overridden'
-            ? 'a higher-priority layer keeps this row in its current state'
-            : undefined,
-        })
-        return
-      }
-      const text = await readPatch()
-      let next
       try {
-        next = withDisabled(text, patchId, !enabled)
+        const result = await toggleServer(patchId, enabled)
+        json(res, 200, {
+          changed: result.changed,
+          application: result.application,
+          warning: result.warning,
+        })
       } catch (error) {
-        json(res, 409, { error: error instanceof Error ? error.message : String(error) })
-        return
+        const message = error instanceof Error ? error.message : String(error)
+        json(res, message.startsWith('unknown MCP server') ? 404 : 409, { error: message })
       }
-      if (next.changed) {
-        try {
-          await copyFile(file, `${file}.${PLUGIN_SLUG}.bak`)
-        } catch {
-          // A missing backup does not block the edit.
-        }
-        await writeFile(file, next.text, 'utf8')
-      }
-      json(res, 200, { changed: next.changed, application: 'applied' })
     }).catch((error) => {
       json(res, 500, { error: error instanceof Error ? error.message : String(error) })
     })
   })
+
+  // Two model-facing tools: discover the servers, then ask to change one.
+  ctx.effect(() => tools.register({
+    name: 'list_mcp_servers',
+    description:
+      'List the MCP servers this profile loads, with each server\'s state and how many tools it contributes. Read-only. '
+      + 'The optional pattern is a JavaScript regular expression tested against the server name and its patch id.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['description'],
+      properties: {
+        description: {
+          type: 'string',
+          description: 'Required: why this list is needed now. Echoed as the result\'s Purpose line (one line, at most 500 characters).',
+        },
+        pattern: {
+          type: 'string',
+          description: 'JavaScript regular expression matched against the server name and the patch id. Defaults to [\\s\\S]*, which matches every server.',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['purpose', 'pattern', 'matched', 'servers', 'configPath'],
+        properties: {
+          purpose: { type: 'string' },
+          pattern: { type: 'string' },
+          matched: { type: 'integer' },
+          configPath: { type: 'string' },
+          servers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['patchId', 'serverName', 'enabled', 'phase', 'toolCount', 'disabledToolCount', 'canToggle'],
+              properties: {
+                patchId: { type: 'string' },
+                serverName: { type: 'string' },
+                enabled: { type: 'boolean' },
+                phase: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+                toolCount: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+                disabledToolCount: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+                canToggle: { type: 'boolean' },
+              },
+            },
+          },
+        },
+      },
+      render: (_args, value) => {
+        const head = `Purpose: ${value.purpose}`
+        if (value.matched === 0) return textBlock(`${head}\nNo MCP server matches /${value.pattern}/.`)
+        const rows = value.servers.map((server) => {
+          const state = server.enabled ? 'running' : 'stopped'
+          const tools = server.toolCount === null ? 'tools unknown' : `${server.toolCount} tools`
+          const hidden = server.disabledToolCount > 0 ? `, ${server.disabledToolCount} of them filtered out` : ''
+          return `- ${server.patchId} (${server.serverName}): ${state}, ${tools}${hidden}`
+        })
+        return textBlock(`${head}\n${value.matched} MCP server(s) match /${value.pattern}/:\n${rows.join('\n')}`)
+      },
+    },
+    async execute(args) {
+      const purpose = normalizePurpose(args?.description)
+      const pattern = compilePattern(args?.pattern)
+      const state = await describe()
+      const servers = state.servers
+        .filter((server) => pattern.test(server.serverName) || pattern.test(server.patchId))
+        .map((server) => ({
+          patchId: server.patchId,
+          serverName: server.serverName,
+          enabled: server.enabled,
+          phase: server.phase ?? null,
+          toolCount: server.toolCount ?? null,
+          disabledToolCount: server.disabledToolCount ?? null,
+          canToggle: server.canToggle === true,
+        }))
+      return { purpose, pattern: pattern.source, matched: servers.length, servers, configPath: state.configPath }
+    },
+  }), 'mcp-panel: tool list_mcp_servers')
+
+  ctx.effect(() => tools.register({
+    name: 'set_mcp_server',
+    description:
+      'Ask the user to approve starting or stopping one MCP server, then apply that decision. Starting a server connects it and '
+      + 'adds its tools to the model; stopping it unloads the process and removes those tools. The call needs the person\'s '
+      + 'approval: a refusal, cancellation, or unavailable answerer changes nothing. Call list_mcp_servers first to learn the patch id.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['description', 'patchId', 'enabled'],
+      properties: {
+        description: {
+          type: 'string',
+          description: 'Required: why this server should start or stop now. Shown on the approval card and echoed as the result\'s Purpose line (one line, at most 500 characters).',
+        },
+        patchId: {
+          type: 'string',
+          description: 'The MCP server row to change, exactly as list_mcp_servers reports its patchId (for example "rea-mcp").',
+        },
+        enabled: {
+          type: 'boolean',
+          description: 'true asks to start the server; false asks to stop it.',
+        },
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['purpose', 'patchId', 'serverName', 'requested', 'outcome', 'changed', 'state'],
+        properties: {
+          purpose: { type: 'string' },
+          patchId: { type: 'string' },
+          serverName: { type: 'string' },
+          requested: { type: 'boolean' },
+          outcome: { type: 'string', enum: ['allowed-once', 'rejected', 'cancelled', 'unavailable', 'no-change'] },
+          changed: { type: 'boolean' },
+          warning: { type: 'string' },
+          state: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['enabled', 'phase', 'toolCount'],
+            properties: {
+              enabled: { type: 'boolean' },
+              phase: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+              toolCount: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
+            },
+          },
+        },
+      },
+      render: (_args, value) => {
+        const verb = value.requested ? 'start' : 'stop'
+        const head = `Purpose: ${value.purpose}`
+        if (value.outcome === 'no-change') {
+          return textBlock(`${head}\n${value.serverName} (${value.patchId}) is already ${value.requested ? 'running' : 'stopped'}; nothing was requested.`)
+        }
+        const lines = [`${head}\nRequested to ${verb} ${value.serverName} (${value.patchId}) → ${value.outcome}.`]
+        if (value.outcome === 'allowed-once') {
+          if (!value.changed) {
+            lines.push('The server already matched the request, so nothing changed.')
+          } else if (value.state.enabled === value.requested) {
+            const tools = value.state.toolCount === null ? '' : ` with ${value.state.toolCount} tools`
+            lines.push(`The flag was written: it is now ${value.requested ? 'running' : 'stopped'}${tools}.`)
+          } else {
+            const observed = value.state.enabled ? 'running' : 'stopped'
+            lines.push(`The flag was written, but the server still reports ${observed} while it settles; check again shortly.`)
+          }
+        } else {
+          lines.push('No change was made. Do not retry unless the person asks you to.')
+        }
+        if (value.warning !== undefined) lines.push(`Note: ${value.warning}`)
+        return textBlock(lines.join('\n'))
+      },
+    },
+    async execute(args, exec) {
+      const purpose = normalizePurpose(args?.description)
+      const patchId = typeof args?.patchId === 'string' ? args.patchId.trim() : ''
+      if (patchId === '') throw new Error('invalid `patchId`: name the server row reported by list_mcp_servers')
+      const enabled = args?.enabled
+      if (typeof enabled !== 'boolean') throw new Error('invalid `enabled`: pass true to start the server or false to stop it')
+      if (exec.agent === undefined) {
+        throw new Error('set_mcp_server needs an owning agent session: it can only be called from inside an agent turn')
+      }
+      const before = await describe()
+      const server = before.servers.find((candidate) => candidate.patchId === patchId)
+      if (server === undefined) throw new Error(`unknown MCP server "${patchId}"; call list_mcp_servers for the exact patch id`)
+      if (server.enabled === enabled) {
+        return {
+          purpose,
+          patchId,
+          serverName: server.serverName,
+          requested: enabled,
+          outcome: 'no-change',
+          changed: false,
+          state: { enabled: server.enabled, phase: server.phase ?? null, toolCount: server.toolCount ?? null },
+        }
+      }
+      const approval = ctx.get('approval')
+      if (approval === undefined) {
+        return {
+          purpose,
+          patchId,
+          serverName: server.serverName,
+          requested: enabled,
+          outcome: 'unavailable',
+          changed: false,
+          state: { enabled: server.enabled, phase: server.phase ?? null, toolCount: server.toolCount ?? null },
+        }
+      }
+      const noun = enabled ? 'start' : 'stop'
+      const outcome = await approval.request({
+        agent: exec.agent,
+        toolName: 'set_mcp_server',
+        reason: `set_mcp_server ${noun} ${patchId} · ${purpose}`,
+        displayReason: {
+          en: enabled
+            ? `Start the MCP server "${server.serverName}" (${patchId})? It spawns that server's process and adds its tools to the model's context. Agent's stated purpose: ${purpose}`
+            : `Stop the MCP server "${server.serverName}" (${patchId})? It unloads that server's process and removes its ${server.toolCount ?? 0} tools from the model's context. Agent's stated purpose: ${purpose}`,
+          zh: enabled
+            ? `启动 MCP 服务器「${server.serverName}」(${patchId})？会拉起它的进程，并把它提供的工具加入模型上下文。Agent 说的用途：${purpose}`
+            : `停止 MCP 服务器「${server.serverName}」(${patchId})？会卸载它的进程，并把它的 ${server.toolCount ?? 0} 个工具从模型上下文移除。Agent 说的用途：${purpose}`,
+        },
+        signal: exec.signal,
+      })
+      let changed = false
+      let warning
+      if (outcome === 'allowed-once') {
+        const result = await toggleServer(patchId, enabled)
+        changed = result.changed === true
+        warning = result.warning
+      }
+      const now = await waitForState(patchId, enabled)
+      /** Only present when the toggle reported one: an undefined key is not lossless JSON. */
+      const result = {
+        purpose,
+        patchId,
+        serverName: server.serverName,
+        requested: enabled,
+        outcome,
+        changed,
+        state: {
+          enabled: now?.enabled ?? server.enabled,
+          phase: now?.phase ?? null,
+          toolCount: now?.toolCount ?? null,
+        },
+      }
+      if (warning !== undefined) result.warning = warning
+      return result
+    },
+  }), 'mcp-panel: tool set_mcp_server')
 
   // Every new agent gets the current mask before its first turn resolves tools.
   ctx.on('agent/created', ({ agent }) => {
