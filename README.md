@@ -33,10 +33,23 @@ reconnects.
 
 | Tool | Purpose |
 |---|---|
-| `list_mcp_servers` | Lists the registered MCP servers with state and tool counts. `pattern` is a JavaScript regular expression matched against the server name and patch id; it defaults to `[\s\S]*` (every server). Read-only. |
+| `list_mcp_servers` | Lists the registered MCP servers with their description, state, and tool counts. `pattern` is a JavaScript regular expression matched against the server name and patch id; it defaults to `[\s\S]*` (every server). Read-only. |
 | `set_mcp_server` | Asks the person to approve starting (`enabled: true`) or stopping (`enabled: false`) one server, then applies that decision with the same code path as the page. A refusal, cancellation, or missing answerer changes nothing. |
 
-Both take a required `description` (the stated purpose): it is shown on the
+### Server descriptions
+
+A server's description is the `instructions` text it sends during the MCP
+handshake. The client puts that text into the system prompt, so the plugin reads
+it from there, caches it for `descriptionCacheMs`, and stores the last text seen
+in the plugin data file — a stopped server still shows what it is, which is what
+decides whether to start it. The first capture therefore needs one run of that
+server; until then the row says so.
+
+`list_mcp_servers` renders the first 700 characters by default and offers
+`fullDescription: true` for the whole text. The settings page shows the same
+description under each server name, clamped to three lines.
+
+Both tools take a required `description` (the stated purpose): it is shown on the
 approval card and echoed as the result's `Purpose:` line. The approval card is
 bilingual, and `set_mcp_server` reports the observed state after the change has
 settled instead of the pre-change snapshot.

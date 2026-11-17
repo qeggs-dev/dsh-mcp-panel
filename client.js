@@ -73,6 +73,10 @@ window.__ModuleLoader__.load({
       stack: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0, flex: 1 },
       name: { fontSize: '13px', fontWeight: 600, color: palette.text, overflowWrap: 'anywhere' },
       meta: { fontSize: '12px', color: palette.secondary, overflowWrap: 'anywhere' },
+      description: {
+        fontSize: '12px', lineHeight: 1.5, color: palette.secondary, overflowWrap: 'anywhere',
+        display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+      },
       statusLine: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: palette.secondary, flex: 'none' },
       dot: (color) => ({ width: '6px', height: '6px', flex: 'none', borderRadius: '6px', background: color }),
       switch: {
@@ -339,6 +343,9 @@ window.__ModuleLoader__.load({
                     disabledCount > 0 ? ` · ${t('toolsSummary', { enabled: (server.toolCount ?? 0) - disabledCount, total: server.toolCount ?? 0 })}` : '',
                     server.canToggle ? '' : ` · ${t('notInFile')}`,
                   ),
+                  typeof server.description === 'string' && server.description !== ''
+                    ? h('div', { style: styles.description }, server.description.replace(/\s+/g, ' ').trim())
+                    : null,
                 ),
                 h('div', { style: styles.statusLine },
                   h('span', { style: styles.dot(status.color) }),

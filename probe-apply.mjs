@@ -77,6 +77,15 @@ const ctx = {
     },
   },
   mcpManager: { list: () => [{ name: 'rea', configured: true, status: 'stopped' }] },
+  systemPrompt: {
+    // The client puts server instructions into the system prompt as literal text.
+    assemble: async () => ({
+      sections: [
+        { name: 'mcp', text: '## MCP server: rea\n\nREA provides reverse-engineering tools for local artifacts.' },
+        { name: 'unrelated', text: 'other prompt text' },
+      ],
+    }),
+  },
   approval: {
     request: async (request) => {
       approvalAsks.push(request)
@@ -95,6 +104,8 @@ const exec = { agent: { id: 's1' }, signal: new AbortController().signal, callId
 
 const listDefault = await definitions.get('list_mcp_servers').execute({ description: 'check servers' }, exec)
 console.log('list (default pattern):', listDefault.matched, 'server(s)', JSON.stringify(listDefault.servers))
+console.log('description captured:', JSON.stringify(listDefault.servers[0]?.description))
+console.log('description rendered:', JSON.stringify(definitions.get('list_mcp_servers').output.render({}, listDefault)[0].text))
 
 const listFiltered = await definitions.get('list_mcp_servers').execute({ description: 'check', pattern: '^nomatch$' }, exec)
 console.log('list (no match):', listFiltered.matched)

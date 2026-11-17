@@ -44,7 +44,11 @@ const DEFAULT_CONFIG = Object.freeze({
   syncIntervalMs: 5000,
   pollIntervalMs: 2500,
   maxBodyBytes: 64 * 1024,
+  descriptionCacheMs: 30_000,
 })
+
+/** Longest server description kept from the prompt or the data file. */
+const MAX_DESCRIPTION_CHARS = 4000
 
 /**
  * Accept only in-range integers, so a typo in the patch row falls back to the
@@ -64,6 +68,7 @@ function resolveConfig(config) {
     syncIntervalMs: boundedInt(config?.syncIntervalMs, 500, 600_000, DEFAULT_CONFIG.syncIntervalMs),
     pollIntervalMs: boundedInt(config?.pollIntervalMs, 500, 60_000, DEFAULT_CONFIG.pollIntervalMs),
     maxBodyBytes: boundedInt(config?.maxBodyBytes, 1024, 1_048_576, DEFAULT_CONFIG.maxBodyBytes),
+    descriptionCacheMs: boundedInt(config?.descriptionCacheMs, 1000, 600_000, DEFAULT_CONFIG.descriptionCacheMs),
   }
 }
 
@@ -183,6 +188,9 @@ function applyInner(ctx, config) {
   /** Registrations we own, one per agent: agentId -> disposer. */
   /** @type {Map<string, () => void>} */ const restrictions = new Map()
   /** @type {string[]} */ let visible = []
+  /** Last known descriptions, kept for a server that is currently stopped. */
+  /** @type {Map<string, string>} */ const descriptions = new Map()
+  let descriptionsAt = 0
   let loaded = false
   let appliedDeny = null
   let appliedAgents = ''
@@ -194,6 +202,12 @@ function applyInner(ctx, config) {
       for (const name of parsed?.disabledTools ?? []) {
         if (typeof name === 'string' && MCP_TOOL.test(name)) disabled.add(name)
       }
+      const savedDescriptions = parsed?.descriptions
+      if (savedDescriptions !== null && typeof savedDescriptions === 'object') {
+        for (const [name, text] of Object.entries(savedDescriptions)) {
+          if (typeof text === 'string' && text !== '') descriptions.set(name, text.slice(0, MAX_DESCRIPTION_CHARS))
+        }
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         console.warn('[mcp-panel] could not read saved tool choices:', error?.message ?? error)
@@ -203,7 +217,11 @@ function applyInner(ctx, config) {
   }
 
   async function persist() {
-    const body = JSON.stringify({ version: 1, disabledTools: [...disabled].sort() }, null, 2)
+    const body = JSON.stringify({
+      version: 1,
+      disabledTools: [...disabled].sort(),
+      descriptions: Object.fromEntries([...descriptions.entries()].sort(([a], [b]) => a.localeCompare(b))),
+    }, null, 2)
     await mkdir(dirname(settingsFile()), { recursive: true })
     await writeFile(settingsFile(), body, 'utf8')
   }
@@ -283,8 +301,77 @@ function applyInner(ctx, config) {
     return counts
   }
 
+  /**
+   * Every server name we can name: the manager's list, the live tool prefixes,
+   * and names whose description was captured earlier.
+   */
+  function serverNames() {
+    const names = new Set()
+    try {
+      for (const entry of ctx.get('mcpManager')?.list?.() ?? []) {
+        if (typeof entry?.name === 'string') names.add(entry.name)
+      }
+    } catch {
+      // The manager is optional; the tool prefixes below still name servers.
+    }
+    for (const name of visible) {
+      const match = MCP_TOOL.exec(name)
+      if (match !== null) names.add(match[1])
+    }
+    for (const name of descriptions.keys()) names.add(name)
+    return [...names]
+  }
+
+  /**
+   * Server descriptions are the MCP `instructions` the client puts into the
+   * system prompt as literal text, so read them from there. A stopped server
+   * keeps the last text seen, which is what a caller needs to decide whether to
+   * start it.
+   */
+  async function refreshDescriptions(force = false) {
+    if (!force && Date.now() - descriptionsAt < settings.descriptionCacheMs) return
+    descriptionsAt = Date.now()
+    const prompt = ctx.get('systemPrompt')
+    if (prompt === undefined) return
+    let sections = []
+    try {
+      const assembly = await prompt.assemble({})
+      sections = Array.isArray(assembly?.sections) ? assembly.sections : []
+    } catch (error) {
+      console.warn('[mcp-panel] could not read server instructions:', error?.message ?? error)
+      return
+    }
+    let changed = false
+    for (const name of serverNames()) {
+      const marker = `MCP server: ${name}`
+      const section = sections.find((entry) => typeof entry?.text === 'string' && entry.text.includes(marker))
+      if (section === undefined) continue
+      const text = section.text
+      const start = text.indexOf(marker)
+      const rest = text.slice(start)
+      // A section may carry several servers; stop at the next server heading.
+      const next = rest.slice(marker.length).search(/\n#{1,6} MCP server: /)
+      const body = (next < 0 ? rest : rest.slice(0, marker.length + next)).trim().slice(0, MAX_DESCRIPTION_CHARS)
+      // Drop the heading itself; the instructions are the part worth keeping.
+      const lines = body.split('\n')
+      if (lines[0] !== undefined && lines[0].trim() === marker) lines.shift()
+      const cleaned = lines.join('\n').trim()
+      if (cleaned === '' || descriptions.get(name) === cleaned) continue
+      descriptions.set(name, cleaned)
+      changed = true
+    }
+    if (changed) {
+      try {
+        await persist()
+      } catch (error) {
+        console.warn('[mcp-panel] could not save server descriptions:', error?.message ?? error)
+      }
+    }
+  }
+
   async function describe() {
     sync()
+    await refreshDescriptions()
     const [plugins, text] = await Promise.all([manager === undefined ? [] : manager.listPlugins(), readPatch()])
     const { rows } = scanRows(text)
     const rowsById = new Map(rows.map((row) => [row.id, row]))
@@ -302,6 +389,7 @@ function applyInner(ctx, config) {
           entryId: String(plugin.entryId),
           patchId,
           serverName: serverName ?? patchId,
+          description: descriptions.get(serverName ?? patchId) ?? null,
           enabled: plugin.enabled === true,
           phase: plugin.fiberPhase ?? null,
           diagnostic: plugin.diagnostic ?? null,
@@ -494,7 +582,8 @@ function applyInner(ctx, config) {
   ctx.effect(() => tools.register({
     name: 'list_mcp_servers',
     description:
-      'List the MCP servers this profile loads, with each server\'s state and how many tools it contributes. Read-only. '
+      'List the MCP servers this profile loads, with each server\'s description, state, and how many tools it contributes. Read-only. '
+      + 'The description is the server\'s own instructions text; a stopped server keeps the last description seen while it ran. '
       + 'The optional pattern is a JavaScript regular expression tested against the server name and its patch id.',
     parameters: {
       type: 'object',
@@ -508,6 +597,10 @@ function applyInner(ctx, config) {
         pattern: {
           type: 'string',
           description: 'JavaScript regular expression matched against the server name and the patch id. Defaults to [\\s\\S]*, which matches every server.',
+        },
+        fullDescription: {
+          type: 'boolean',
+          description: 'Render each server\'s whole instructions text instead of its first 700 characters. Defaults to false.',
         },
       },
     },
@@ -526,10 +619,11 @@ function applyInner(ctx, config) {
             items: {
               type: 'object',
               additionalProperties: false,
-              required: ['patchId', 'serverName', 'enabled', 'phase', 'toolCount', 'disabledToolCount', 'canToggle'],
+              required: ['patchId', 'serverName', 'description', 'enabled', 'phase', 'toolCount', 'disabledToolCount', 'canToggle'],
               properties: {
                 patchId: { type: 'string' },
                 serverName: { type: 'string' },
+                description: { oneOf: [{ type: 'string' }, { type: 'null' }] },
                 enabled: { type: 'boolean' },
                 phase: { oneOf: [{ type: 'string' }, { type: 'null' }] },
                 toolCount: { oneOf: [{ type: 'integer' }, { type: 'null' }] },
@@ -547,7 +641,13 @@ function applyInner(ctx, config) {
           const state = server.enabled ? 'running' : 'stopped'
           const tools = server.toolCount === null ? 'tools unknown' : `${server.toolCount} tools`
           const hidden = server.disabledToolCount > 0 ? `, ${server.disabledToolCount} of them filtered out` : ''
-          return `- ${server.patchId} (${server.serverName}): ${state}, ${tools}${hidden}`
+          const head = `- ${server.patchId} (${server.serverName}): ${state}, ${tools}${hidden}`
+          if (typeof server.description !== 'string' || server.description === '') {
+            return `${head}\n  description: (none recorded; start it once so its instructions are captured)`
+          }
+          const text = server.description.replace(/\s+/g, ' ').trim()
+          if (_args?.fullDescription === true || text.length <= 700) return `${head}\n  description: ${text}`
+          return `${head}\n  description: ${text.slice(0, 700)}… (${text.length} characters; pass fullDescription: true for the rest)`
         })
         return textBlock(`${head}\n${value.matched} MCP server(s) match /${value.pattern}/:\n${rows.join('\n')}`)
       },
@@ -555,12 +655,15 @@ function applyInner(ctx, config) {
     async execute(args) {
       const purpose = normalizePurpose(args?.description)
       const pattern = compilePattern(args?.pattern)
+      // An explicit list is where descriptions matter, so pay for a fresh read.
+      await refreshDescriptions(true)
       const state = await describe()
       const servers = state.servers
         .filter((server) => pattern.test(server.serverName) || pattern.test(server.patchId))
         .map((server) => ({
           patchId: server.patchId,
           serverName: server.serverName,
+          description: server.description ?? null,
           enabled: server.enabled,
           phase: server.phase ?? null,
           toolCount: server.toolCount ?? null,
