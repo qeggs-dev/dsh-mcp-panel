@@ -1,4 +1,4 @@
 - insert:
     - id: mcp-panel
-      name: '@local/dsh-mcp-panel'
+      name: '@qeggs-dev/dsh-mcp-panel'
       config: {}

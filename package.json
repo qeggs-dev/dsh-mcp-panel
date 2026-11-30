@@ -1,9 +1,26 @@
 {
-  "name": "@local/dsh-mcp-panel",
-  "version": "3.2.0",
-  "private": true,
-  "description": "List the MCP servers registered with this Harness: server on/off, a per-tool filter, and two model-facing tools (list, and an approval-gated start/stop).",
+  "name": "@qeggs-dev/dsh-mcp-panel",
+  "version": "0.1.0",
   "type": "module",
+  "description": "Manage the MCP servers a DeepSeek Harness profile loads: start/stop a server from Settings, switch individual tools off so they cost no context, and give agents two tools (list servers, request a start/stop with approval).",
+  "license": "MIT",
+  "author": "Qeggs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qeggs-dev/dsh-mcp-panel.git"
+  },
+  "bugs": {
+    "url": "https://github.com/qeggs-dev/dsh-mcp-panel/issues"
+  },
+  "homepage": "https://github.com/qeggs-dev/dsh-mcp-panel#readme",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "mcp",
+    "mcp-server",
+    "tools"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -15,10 +32,15 @@
     "client.js",
     "patch-rows.js",
     "cordis.patch.yml",
-    "locale/en.json",
-    "locale/zh.json",
-    "icon.svg"
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
   ],
+  "scripts": {
+    "test": "node tests/patch-rows.test.mjs && node tests/host-probe.mjs"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

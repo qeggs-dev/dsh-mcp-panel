@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { scanRows, withDisabled } from './patch-rows.js'
+import { scanRows, withDisabled } from '../patch-rows.js'
 
 const source = [
   '- insert:',

@@ -3,8 +3,10 @@
 // temporary DSH home, so no real choice or patch file is touched.
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const HOME = join(process.cwd(), '.probe-home')
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const HOME = join(PLUGIN_ROOT, '.probe-home')
 process.env.DSH_HOME = HOME
 await mkdir(join(HOME, 'plugin-data'), { recursive: true })
 const PATCH = join(HOME, 'cordis.patch.yml')
@@ -18,7 +20,7 @@ await writeFile(PATCH, [
   '',
 ].join('\n'), 'utf8')
 
-const { apply } = await import('./index.js')
+const { apply } = await import('../index.js')
 
 const routes = new Map()
 const effects = []
