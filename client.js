@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-mcp-panel',
+  id: '@qeggs-dev/dsh-mcp-panel',
   factory(require) {
     const React = require('react')
     const { useEffect, useRef, useState } = React

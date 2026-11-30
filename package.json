@@ -39,14 +39,18 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node tests/patch-rows.test.mjs && node tests/host-probe.mjs"
+    "test": "node tests/manifest.test.mjs && node tests/patch-rows.test.mjs && node tests/host-probe.mjs"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-settings"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   }
 }
