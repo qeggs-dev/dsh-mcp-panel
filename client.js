@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
     const styles = {
       page: { display: 'flex', flexDirection: 'column', gap: '14px', padding: '4px 0 24px' },
       heading: { margin: 0, fontSize: '15px', fontWeight: 600, color: palette.text },
+      titleRow: { display: 'flex', alignItems: 'center', gap: '8px' },
       intro: { margin: 0, fontSize: '13px', lineHeight: 1.6, color: palette.secondary },
       list: { display: 'flex', flexDirection: 'column', gap: '8px' },
       card: { border: `1px solid ${palette.border}`, borderRadius: '8px', background: palette.base },
@@ -181,6 +182,26 @@ window.__ModuleLoader__.load({
         onChange: (event) => onChange(event.currentTarget.checked),
         style: { width: '14px', height: '14px', flex: 'none', cursor: 'pointer', accentColor: palette.brand },
       })
+    }
+
+    /**
+     * The section mark. The settings nav itself has no per-section icon slot in
+     * this Harness version (its registration accepts only id/order/label), so
+     * the plugin's identity lives in the page header. Colours come from theme
+     * tokens so the mark reads in both light and dark.
+     */
+    function Mark() {
+      return h('svg', {
+        viewBox: '0 0 64 64', width: 18, height: 18, 'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+      },
+      h('rect', { x: 6, y: 10, width: 52, height: 16, rx: 5, fill: palette.brand }),
+      h('rect', { x: 6, y: 38, width: 52, height: 16, rx: 5, fill: palette.strongBorder }),
+      h('circle', { cx: 15, cy: 18, r: 3.4, fill: palette.base }),
+      h('circle', { cx: 15, cy: 46, r: 3.4, fill: palette.secondary }),
+      h('rect', { x: 24, y: 15, width: 24, height: 5, rx: 2.5, fill: palette.base, opacity: 0.92 }),
+      h('rect', { x: 24, y: 43, width: 24, height: 5, rx: 2.5, fill: palette.secondary, opacity: 0.75 }),
+      )
     }
 
     /** Per-tool list for one server, loaded on first expansion. */
@@ -318,7 +339,10 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { style: styles.page },
-        h('h3', { style: styles.heading }, t('heading')),
+        h('div', { style: styles.titleRow },
+          h(Mark, null),
+          h('h3', { style: styles.heading }, t('heading')),
+        ),
         h('p', { style: styles.intro }, t('intro')),
         error === '' ? null : h('div', { style: styles.errorText }, error),
         servers.length === 0
