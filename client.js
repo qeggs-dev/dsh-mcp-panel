@@ -185,10 +185,29 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The section mark. The settings nav itself has no per-section icon slot in
-     * this Harness version (its registration accepts only id/order/label), so
-     * the plugin's identity lives in the page header. Colours come from theme
-     * tokens so the mark reads in both light and dark.
+     * Settings-nav glyph: two stacked server rows, addressed to the section by
+     * the `settings.section.icon` slot. It draws with `currentColor` so the
+     * shell's row colour (including the selected state) carries through.
+     */
+    function PanelIcon({ size }) {
+      const edge = typeof size === 'number' && size > 0 ? size : 16
+      return h('svg', {
+        width: edge, height: edge, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('rect', { x: 3, y: 4, width: 18, height: 6, rx: 2 }),
+      h('rect', { x: 3, y: 14, width: 18, height: 6, rx: 2 }),
+      h('circle', { cx: 7, cy: 7, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+      h('circle', { cx: 7, cy: 17, r: 0.9, fill: 'currentColor', stroke: 'none' }),
+      h('path', { d: 'M11 7h7' }),
+      h('path', { d: 'M11 17h7' }),
+      )
+    }
+
+    /**
+     * In-page mark: the same two-pill idea at header size. Colours come from
+     * theme tokens so it reads in light and dark.
      */
     function Mark() {
       return h('svg', {
@@ -432,6 +451,14 @@ window.__ModuleLoader__.load({
           ctx.slots.register(
             { name: 'settings.section', id: 'mcp-panel', order: 18, label: () => t('sectionLabel') },
             Page,
+          ),
+        )
+        // The nav icon is a separate slot addressed by the section id; without
+        // it the row keeps the shell's shared gear.
+        ctx.slots.inject('settings.section.icon', () =>
+          ctx.slots.register(
+            { name: 'settings.section.icon', id: 'mcp-panel', order: 18, label: () => t('sectionLabel') },
+            PanelIcon,
           ),
         )
       },
